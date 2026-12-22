@@ -18,6 +18,7 @@
  */
 package org.apache.fineract.infrastructure.dataqueries.service;
 
+import com.querydsl.sql.SQLQueryFactory;
 import jakarta.ws.rs.core.StreamingOutput;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -61,8 +62,9 @@ import org.apache.fineract.infrastructure.dataqueries.exception.ReportNotFoundEx
 import org.apache.fineract.infrastructure.report.service.ReportParameterTypeResolver;
 import org.apache.fineract.infrastructure.security.exception.InputValidationException;
 import org.apache.fineract.infrastructure.security.service.PlatformSecurityContext;
-import org.apache.fineract.infrastructure.security.service.SqlInjectionPreventerService;
 import org.apache.fineract.infrastructure.security.utils.LogParameterEscapeUtil;
+import org.apache.fineract.query.QStretchyParameter;
+import org.apache.fineract.query.QStretchyReport;
 import org.apache.fineract.useradministration.domain.AppUser;
 import org.openpdf.text.Document;
 import org.openpdf.text.PageSize;
@@ -94,10 +96,10 @@ public class ReadReportingServiceImpl implements ReadReportingService {
     private final JdbcTemplate jdbcTemplate;
     private final PlatformSecurityContext context;
     private final GenericDataService genericDataService;
-    private final SqlInjectionPreventerService sqlInjectionPreventerService;
     private final DatabaseSpecificSQLGenerator sqlGenerator;
     private final FineractProperties fineractProperties;
     private final ReportParameterTypeResolver reportParameterTypeResolver;
+    private final SQLQueryFactory sqlQueryFactory;
 
     @Override
     public StreamingOutput retrieveReportCSV(final String name, final String type, final Map<String, String> queryParams) {
@@ -287,54 +289,36 @@ public class ReadReportingServiceImpl implements ReadReportingService {
             throw new IllegalArgumentException("Report name and type cannot be null");
         }
 
-        // Validate report type against whitelist - this prevents SQL injection in table names
+        // Validate report type against the whitelist before selecting a generated table path.
         if (!ReportType.isValidType(type)) {
             throw new IllegalArgumentException("Invalid report type provided");
         }
 
         final ReportType reportType = ReportType.fromValue(type);
-        final String quotedTableName = getQuotedTableName(reportType);
-        final String quotedColumnSqlName = getQuotedColumnName(reportType, "_sql");
-        final String quotedColumnNameName = getQuotedColumnName(reportType, "_name");
+        final String reportSql;
 
-        // Use parameterized query with validated and quoted identifiers to prevent SQL injection
-        final String inputSql = "SELECT " + quotedColumnSqlName + " AS the_sql FROM " + quotedTableName + " WHERE " + quotedColumnNameName
-                + " = ?";
-
-        final String inputSqlWrapped = this.genericDataService.wrapSQL(inputSql);
-
-        // Use parameterized query - name parameter is safely handled by JDBC
-        final SqlRowSet rs = this.jdbcTemplate.queryForRowSet(inputSqlWrapped, name);
-
-        if (rs.next() && rs.getString("the_sql") != null) {
-            return rs.getString("the_sql");
+        switch (reportType) {
+            case REPORT: {
+                final QStretchyReport stretchyReport = QStretchyReport.stretchyReport;
+                reportSql = sqlQueryFactory.select(stretchyReport.reportSql).from(stretchyReport).where(stretchyReport.reportName.eq(name))
+                        .fetchFirst();
+                break;
+            }
+            case PARAMETER: {
+                final QStretchyParameter stretchyParameter = QStretchyParameter.stretchyParameter;
+                reportSql = sqlQueryFactory.select(stretchyParameter.parameterSql).from(stretchyParameter)
+                        .where(stretchyParameter.parameterName.eq(name)).fetchFirst();
+                break;
+            }
+            default:
+                throw new IllegalArgumentException("Invalid report type provided");
         }
-        throw new ReportNotFoundException(name);
-    }
 
-    /**
-     * Gets the properly quoted table name for the given report type. This method ensures SQL injection prevention by
-     * using only validated enum values.
-     */
-    private String getQuotedTableName(ReportType reportType) {
-        String tableName = "stretchy_" + reportType.getValue();
-        return sqlInjectionPreventerService.quoteIdentifier(tableName);
-    }
+        if (reportSql == null) {
+            throw new ReportNotFoundException(name);
+        }
 
-    /**
-     * Gets the properly quoted column name by combining the report type prefix with a suffix. This method ensures SQL
-     * injection prevention by using only validated enum values and safely constructing the full column name before
-     * quoting.
-     *
-     * @param reportType
-     *            the validated report type
-     * @param suffix
-     *            the column name suffix (e.g., "_sql", "_name")
-     * @return the properly quoted full column name
-     */
-    private String getQuotedColumnName(ReportType reportType, String suffix) {
-        String fullColumnName = reportType.getValue() + suffix;
-        return sqlInjectionPreventerService.quoteIdentifier(fullColumnName);
+        return reportSql;
     }
 
     @Override
