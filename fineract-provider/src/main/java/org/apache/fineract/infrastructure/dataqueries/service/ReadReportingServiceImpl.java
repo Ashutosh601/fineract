@@ -72,8 +72,8 @@ import org.openpdf.text.pdf.PdfPTable;
 import org.openpdf.text.pdf.PdfWriter;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
-import org.springframework.jdbc.support.rowset.SqlRowSet;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 @Slf4j
@@ -322,21 +322,19 @@ public class ReadReportingServiceImpl implements ReadReportingService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public String getReportType(final String reportName, final boolean isParameterType) {
         if (isParameterType) {
             return "Table";
         }
 
-        final String sql = "SELECT coalesce(report_type,'') AS report_type FROM stretchy_report WHERE report_name = ?";
-
-        final String sqlWrapped = this.genericDataService.wrapSQL(sql);
-
-        final SqlRowSet rs = this.jdbcTemplate.queryForRowSet(sqlWrapped, reportName);
-
-        if (rs.next()) {
-            return rs.getString("report_type");
+        final QStretchyReport report = new QStretchyReport("report");
+        final String reportType = this.sqlQueryFactory.select(report.reportType.coalesce("")).from(report)
+                .where(report.reportName.eq(reportName)).fetchFirst();
+        if (reportType == null) {
+            throw new ReportNotFoundException(reportName);
         }
-        throw new ReportNotFoundException(reportName);
+        return reportType;
     }
 
     @Override
